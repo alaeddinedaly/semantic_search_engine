@@ -1,10 +1,14 @@
-from pathlib import Path
+import faiss
+import numpy as np
 
+def search(
+    index: faiss.Index,
+    query_embedding: list[float],
+    top_k: int
+):
+    query_vector = np.asarray(query_embedding, dtype = np.float32)
+    query_vector = query_vector.reshape(1, -1)
+    faiss.normalize_L2(query_vector)
+    distances, indices = index.search(query_vector, top_k)
 
-def load_document(file_path: str) -> str | None: 
-    path = Path(file_path)
-    
-    try :
-        return path.read_text(encoding = "utf-8")
-    except FileNotFoundError :
-        return None
+    return distances, indices

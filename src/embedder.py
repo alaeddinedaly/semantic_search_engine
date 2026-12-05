@@ -12,8 +12,3 @@ def embed_text(text: str) -> list[float]:
             model="text-embedding-nomic-embed-text-v1.5"
         )
         return response.data[0].embedding
-
-
-embedding = embed_text("Python is fun")
-print(len(embedding))
-print(type(embedding[0]))
