@@ -1,7 +1,7 @@
 import faiss
 import numpy as np
 
-def search(
+def search_index(
     index: faiss.Index,
     query_embedding: list[float],
     top_k: int

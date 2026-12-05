@@ -1,4 +1,5 @@
 import faiss
+import json
 import numpy as np
 
 from src.search import search_index
@@ -45,3 +46,21 @@ class VectorStore:
             results.append({**metadata, "score": score})
 
         return results
+
+    def save(self, index_path: str, metadata_path: str) -> None:
+        faiss.write_index(self.index, index_path)
+
+        with open(metadata_path, "w", encoding = "utf-8") as file:
+            json.dump(self.metadata, file)
+
+    @classmethod
+    def load(cls, index_path: str, metadata_path: str):
+        index = faiss.read_index(index_path)
+        with open(metadata_path, "r", encoding = "utf-8") as file:
+            metadata = json.load(file)
+
+        store = cls(index.d)
+        store.index = index
+        store.metadata = metadata
+
+        return store

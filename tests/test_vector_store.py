@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
 import faiss
+import json
 
 from src.vector_store import create_index, add_embeddings, VectorStore
-from src.search import search
-
+from src.search import search_index
 
 def test_create_index():
     index = create_index(768)
@@ -55,7 +55,7 @@ def test_search_returns_most_similar_embedding():
 
     add_embeddings(index, embeddings)
 
-    distances, indices = search(
+    distances, indices = search_index(
         index,
         query_embedding=[0.0, 5.0, 0.0],
         top_k=2
@@ -74,7 +74,7 @@ def test_search_returns_correct_shapes():
         [0.0, 0.0, 1.0]
     ])
 
-    distances, indices = search(
+    distances, indices = search_index(
         index,
         query_embedding=[1.0, 0.0, 0.0],
         top_k=2
@@ -160,3 +160,158 @@ def test_add_mismatched_embeddings_and_metadata():
 
     assert store.index.ntotal == 0
     assert store.metadata == []
+
+def test_search_returns_matching_metadata_and_scores():
+    store = VectorStore(dimension=3)
+
+    metadata = [
+        {"text": "X axis", "source": "x.txt"},
+        {"text": "Y axis", "source": "y.txt"},
+        {"text": "Z axis", "source": "z.txt"}
+    ]
+
+    store.add(
+        embeddings=[
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0]
+        ],
+        metadata=metadata
+    )
+
+    results = store.search(
+        query_embedding=[0.8, 0.6, 0.0],
+        top_k=2
+    )
+
+    assert len(results) == 2
+    assert results[0]["text"] == "X axis"
+    assert results[0]["source"] == "x.txt"
+    assert np.isclose(results[0]["score"], 0.8)
+    assert results[1]["text"] == "Y axis"
+    assert np.isclose(results[1]["score"], 0.6)
+
+
+def test_search_with_top_k_larger_than_index():
+    store = VectorStore(dimension=3)
+
+    store.add(
+        embeddings=[[1.0, 0.0, 0.0]],
+        metadata=[{"text": "Python", "source": "python.txt"}]
+    )
+
+    results = store.search([1.0, 0.0, 0.0], top_k=5)
+
+    assert len(results) == 1
+    assert results[0]["text"] == "Python"
+
+
+def test_search_empty_vector_store():
+    store = VectorStore(dimension=3)
+
+    results = store.search([1.0, 0.0, 0.0], top_k=3)
+
+    assert results == []
+
+
+
+def test_save_creates_both_files(tmp_path):
+    store = VectorStore(dimension=3)
+
+    store.add(
+        [[1.0, 0.0, 0.0]],
+        [{"text": "Python", "source": "python.txt"}]
+    )
+
+    index_path = str(tmp_path / "vectors.faiss")
+    metadata_path = str(tmp_path / "metadata.json")
+
+    store.save(index_path, metadata_path)
+
+    assert (tmp_path / "vectors.faiss").exists()
+    assert (tmp_path / "metadata.json").exists()
+
+
+def test_load_restores_index_and_metadata(tmp_path):
+    store = VectorStore(dimension=3)
+
+    metadata = [
+        {"text": "Python", "source": "python.txt"},
+        {"text": "Neural networks", "source": "ai.txt"}
+    ]
+
+    store.add(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0]
+        ],
+        metadata
+    )
+
+    index_path = str(tmp_path / "vectors.faiss")
+    metadata_path = str(tmp_path / "metadata.json")
+
+    store.save(index_path, metadata_path)
+
+    loaded_store = VectorStore.load(index_path, metadata_path)
+
+    assert loaded_store.index.ntotal == 2
+    assert loaded_store.index.d == 3
+    assert loaded_store.metadata == metadata
+
+
+def test_loaded_store_can_search(tmp_path):
+    store = VectorStore(dimension=3)
+
+    store.add(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0]
+        ],
+        [
+            {"text": "Python", "source": "python.txt"},
+            {"text": "AI", "source": "ai.txt"}
+        ]
+    )
+
+    index_path = str(tmp_path / "vectors.faiss")
+    metadata_path = str(tmp_path / "metadata.json")
+
+    store.save(index_path, metadata_path)
+
+    loaded_store = VectorStore.load(index_path, metadata_path)
+
+    results = loaded_store.search([0.0, 1.0, 0.0], top_k=1)
+
+    assert len(results) == 1
+    assert results[0]["text"] == "AI"
+    assert results[0]["source"] == "ai.txt"
+    assert np.isclose(results[0]["score"], 1.0)
+
+
+def test_loaded_store_preserves_metadata_order(tmp_path):
+    store = VectorStore(dimension=3)
+
+    metadata = [
+        {"text": "First", "source": "first.txt"},
+        {"text": "Second", "source": "second.txt"},
+        {"text": "Third", "source": "third.txt"}
+    ]
+
+    store.add(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0]
+        ],
+        metadata
+    )
+
+    index_path = str(tmp_path / "vectors.faiss")
+    metadata_path = str(tmp_path / "metadata.json")
+
+    store.save(index_path, metadata_path)
+
+    loaded_store = VectorStore.load(index_path, metadata_path)
+
+    assert loaded_store.metadata == metadata
