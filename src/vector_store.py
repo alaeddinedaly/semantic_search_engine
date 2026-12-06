@@ -1,8 +1,11 @@
 import faiss
 import json
 import numpy as np
+from src.vector_search import search_index
+from typing import Callable
 
-from src.search import search_index
+Embedder = Callable[[list[str]], list[list[float]]]
+
 
 def create_index(d: int) -> faiss.Index:
     return faiss.IndexFlatIP(d)
@@ -15,9 +18,10 @@ def add_embeddings(index: faiss.Index, embeddings: list[list[float]]) -> None:
 
 
 class VectorStore: 
-    def __init__(self, dimension: int):
+    def __init__(self, dimension: int, embedder: Embedder):
         self.index = create_index(dimension)
         self.metadata = []
+        self.embedder = embedder
 
     def add(
             self,
@@ -26,10 +30,15 @@ class VectorStore:
     ) -> None:
         if len(embeddings) != len(metadata): 
             raise ValueError("Number of embeddings and metadata entries must match")
-
+        if not embeddings:
+            return
         add_embeddings(self.index, embeddings)
         self.metadata.extend(metadata)
 
+    def search_documents(self, query: str, top_k: int) -> list[dict]:
+        query_embedding = self.embedder([query])
+        return self.search(query_embedding[0], top_k)
+    
     def search(
             self,
             query_embedding: list[float],
@@ -54,12 +63,12 @@ class VectorStore:
             json.dump(self.metadata, file)
 
     @classmethod
-    def load(cls, index_path: str, metadata_path: str):
+    def load(cls, index_path: str, metadata_path: str, embedder: Embedder):
         index = faiss.read_index(index_path)
         with open(metadata_path, "r", encoding = "utf-8") as file:
             metadata = json.load(file)
 
-        store = cls(index.d)
+        store = cls(index.d, embedder)
         store.index = index
         store.metadata = metadata
 

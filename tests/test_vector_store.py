@@ -1,10 +1,20 @@
+
 import numpy as np
 import pytest
 import faiss
-import json
+from unittest.mock import Mock
 
 from src.vector_store import create_index, add_embeddings, VectorStore
-from src.search import search_index
+from src.vector_search import search_index
+
+
+def dummy_embedder(texts):
+    return [[1.0, 0.0, 0.0] for _ in texts]
+
+
+def make_store(dimension=3):
+    return VectorStore(dimension, dummy_embedder)
+
 
 def test_create_index():
     index = create_index(768)
@@ -43,6 +53,7 @@ def test_embeddings_are_normalized():
 
     assert np.isclose(distances[0][0], 1.0)
     assert np.isclose(distances[0][1], 0.0)
+
 
 def test_search_returns_most_similar_embedding():
     index = create_index(3)
@@ -98,8 +109,9 @@ def test_add_multiple_embeddings():
 
     assert index.ntotal == 4
 
+
 def test_vector_store_initialization():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     assert store.index.d == 3
     assert store.index.ntotal == 0
@@ -107,7 +119,7 @@ def test_vector_store_initialization():
 
 
 def test_add_embeddings_and_metadata():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     embeddings = [
         [1.0, 0.0, 0.0],
@@ -126,7 +138,7 @@ def test_add_embeddings_and_metadata():
 
 
 def test_add_multiple_batches():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     first_metadata = [
         {"text": "First chunk", "source": "first.txt"}
@@ -144,7 +156,7 @@ def test_add_multiple_batches():
 
 
 def test_add_mismatched_embeddings_and_metadata():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     embeddings = [
         [1.0, 0.0, 0.0],
@@ -161,8 +173,9 @@ def test_add_mismatched_embeddings_and_metadata():
     assert store.index.ntotal == 0
     assert store.metadata == []
 
+
 def test_search_returns_matching_metadata_and_scores():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     metadata = [
         {"text": "X axis", "source": "x.txt"},
@@ -193,7 +206,7 @@ def test_search_returns_matching_metadata_and_scores():
 
 
 def test_search_with_top_k_larger_than_index():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     store.add(
         embeddings=[[1.0, 0.0, 0.0]],
@@ -207,16 +220,32 @@ def test_search_with_top_k_larger_than_index():
 
 
 def test_search_empty_vector_store():
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     results = store.search([1.0, 0.0, 0.0], top_k=3)
 
     assert results == []
 
 
+def test_search_documents_embeds_query():
+    mock_embedder = Mock(return_value=[[0.0, 1.0, 0.0]])
+    store = VectorStore(3, mock_embedder)
+
+    store.add(
+        [[0.0, 1.0, 0.0]],
+        [{"text": "Neural networks", "source": "ai.txt"}]
+    )
+
+    results = store.search_documents("How do neural networks work?", 1)
+
+    mock_embedder.assert_called_once_with(["How do neural networks work?"])
+    assert len(results) == 1
+    assert results[0]["text"] == "Neural networks"
+    assert np.isclose(results[0]["score"], 1.0)
+
 
 def test_save_creates_both_files(tmp_path):
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     store.add(
         [[1.0, 0.0, 0.0]],
@@ -233,7 +262,7 @@ def test_save_creates_both_files(tmp_path):
 
 
 def test_load_restores_index_and_metadata(tmp_path):
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     metadata = [
         {"text": "Python", "source": "python.txt"},
@@ -253,7 +282,9 @@ def test_load_restores_index_and_metadata(tmp_path):
 
     store.save(index_path, metadata_path)
 
-    loaded_store = VectorStore.load(index_path, metadata_path)
+    loaded_store = VectorStore.load(
+        index_path, metadata_path, dummy_embedder
+    )
 
     assert loaded_store.index.ntotal == 2
     assert loaded_store.index.d == 3
@@ -261,7 +292,7 @@ def test_load_restores_index_and_metadata(tmp_path):
 
 
 def test_loaded_store_can_search(tmp_path):
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     store.add(
         [
@@ -279,7 +310,9 @@ def test_loaded_store_can_search(tmp_path):
 
     store.save(index_path, metadata_path)
 
-    loaded_store = VectorStore.load(index_path, metadata_path)
+    loaded_store = VectorStore.load(
+        index_path, metadata_path, dummy_embedder
+    )
 
     results = loaded_store.search([0.0, 1.0, 0.0], top_k=1)
 
@@ -290,7 +323,7 @@ def test_loaded_store_can_search(tmp_path):
 
 
 def test_loaded_store_preserves_metadata_order(tmp_path):
-    store = VectorStore(dimension=3)
+    store = make_store()
 
     metadata = [
         {"text": "First", "source": "first.txt"},
@@ -312,6 +345,8 @@ def test_loaded_store_preserves_metadata_order(tmp_path):
 
     store.save(index_path, metadata_path)
 
-    loaded_store = VectorStore.load(index_path, metadata_path)
+    loaded_store = VectorStore.load(
+        index_path, metadata_path, dummy_embedder
+    )
 
     assert loaded_store.metadata == metadata

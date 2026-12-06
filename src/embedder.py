@@ -5,10 +5,18 @@ client = OpenAI(
         api_key="lm-studio"
     )
 
-def embed_text(text: str) -> list[float]:
-    
+def embed_texts(texts: list[str]) -> list[list[float]]:
+        
+        if not texts:
+            return []
+        
         response = client.embeddings.create(
-            input=[text], 
+            input=texts, 
             model="text-embedding-nomic-embed-text-v1.5"
         )
-        return response.data[0].embedding
+        
+        
+        return [
+            item.embedding
+            for item in sorted(response.data, key=lambda item: item.index)
+        ]
