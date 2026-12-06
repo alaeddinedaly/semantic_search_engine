@@ -350,3 +350,220 @@ def test_loaded_store_preserves_metadata_order(tmp_path):
     )
 
     assert loaded_store.metadata == metadata
+
+def test_add_embeddings_rejects_one_dimensional_input():
+    index = faiss.IndexFlatIP(3)
+
+    with pytest.raises(ValueError, match="2D"):
+        add_embeddings(index, [1.0, 2.0, 3.0])
+
+
+def test_add_embeddings_rejects_wrong_dimensions():
+    index = faiss.IndexFlatIP(3)
+
+    embeddings = [
+        [0.1, 0.2],
+        [0.3, 0.4]
+    ]
+
+    with pytest.raises(ValueError, match="dimension"):
+        add_embeddings(index, embeddings)
+
+@pytest.mark.parametrize("invalid_value", [
+    float("nan"),
+    float("inf"),
+    float("-inf")
+])
+def test_add_embeddings_rejects_non_finite_values(invalid_value):
+    index = faiss.IndexFlatIP(3)
+
+    embeddings = [[invalid_value, 0.2, 0.3]]
+
+    with pytest.raises(ValueError, match="finite"):
+        add_embeddings(index, embeddings)
+
+def test_add_embeddings_rejects_zero_vectors():
+    index = faiss.IndexFlatIP(3)
+
+    embeddings = [
+        [0.1, 0.2, 0.3],
+        [0.0, 0.0, 0.0]
+    ]
+
+    with pytest.raises(ValueError, match="zero vectors"):
+        add_embeddings(index, embeddings)
+
+def test_add_embeddings_handles_empty_batch():
+    index = faiss.IndexFlatIP(3)
+
+    add_embeddings(index, [])
+
+    assert index.ntotal == 0
+
+
+def test_add_embeddings_rejects_boolean_values():
+    index = faiss.IndexFlatIP(3)
+
+    embeddings = [[True, False, True]]
+
+    with pytest.raises(ValueError, match="boolean"):
+        add_embeddings(index, embeddings)
+
+    assert index.ntotal == 0
+
+
+def test_add_embeddings_does_not_modify_index_on_invalid_batch():
+    index = faiss.IndexFlatIP(3)
+
+    # Add one valid embedding first.
+    add_embeddings(index, [[0.1, 0.2, 0.3]])
+
+    original_count = index.ntotal
+
+    # Try adding an invalid batch.
+    invalid_embeddings = [
+        [0.4, 0.5, 0.6],
+        [float("nan"), 0.2, 0.3]
+    ]
+
+    with pytest.raises(ValueError, match="finite"):
+        add_embeddings(index, invalid_embeddings)
+
+    assert index.ntotal == original_count
+
+
+def test_add_does_not_modify_metadata_when_embeddings_are_invalid():
+    store = VectorStore(3, Mock())
+
+    existing_metadata = {
+        "text": "Existing document",
+        "chunk_id": 0
+    }
+
+    store.add(
+        [[0.1, 0.2, 0.3]],
+        [existing_metadata]
+    )
+
+    invalid_embeddings = [
+        [0.4, 0.5, 0.6],
+        [float("nan"), 0.2, 0.3]
+    ]
+
+    new_metadata = [
+        {"text": "Valid chunk"},
+        {"text": "Invalid chunk"}
+    ]
+
+    with pytest.raises(ValueError, match="finite"):
+        store.add(invalid_embeddings, new_metadata)
+
+    assert len(store.metadata) == 1
+    assert store.metadata == [existing_metadata]
+    assert store.index.ntotal == 1
+
+@pytest.mark.parametrize("query", [
+    "",
+    "   ",
+    None,
+    123
+])
+def test_search_documents_rejects_invalid_query(query):
+    store = VectorStore(3, Mock())
+
+    with pytest.raises(ValueError, match="non-empty"):
+        store.search_documents(query, top_k=5)
+
+
+def test_search_documents_rejects_empty_embedding_response():
+    embedder = Mock(return_value=[])
+    store = VectorStore(3, embedder)
+
+    with pytest.raises(ValueError, match="no embeddings"):
+        store.search_documents("Python programming", top_k=5)
+
+def test_search_documents_rejects_multiple_embeddings():
+    embedder = Mock(return_value=[
+        [0.1, 0.2, 0.3],
+        [0.4, 0.5, 0.6]
+    ])
+    store = VectorStore(3, embedder)
+
+    with pytest.raises(ValueError, match="exactly one"):
+        store.search_documents("Python programming", top_k=5)
+
+
+def test_search_rejects_inconsistent_metadata():
+    store = VectorStore(3, lambda texts: [])
+
+    store.add(
+        [[1.0, 0.0, 0.0]],
+        [{"text": "Example document"}]
+    )
+
+    store.metadata.clear()
+
+    with pytest.raises(RuntimeError, match="Vector index and metadata are inconsistent"):
+        store.search([1.0, 0.0, 0.0], 1)
+
+def test_load_restores_index_and_metadata(tmp_path):
+    store = VectorStore(3, lambda texts: [])
+    store.add(
+        [[1.0, 0.0, 0.0]],
+        [{"text": "Example", "source": "example.txt"}]
+    )
+
+    index_path = tmp_path / "index.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    store.save(str(index_path), str(metadata_path))
+
+    loaded = VectorStore.load(
+        str(index_path),
+        str(metadata_path),
+        lambda texts: []
+    )
+
+    assert loaded.index.ntotal == 1
+    assert loaded.metadata == store.metadata
+    assert loaded.index.d == 3
+
+def test_load_rejects_mismatched_metadata(tmp_path):
+    store = VectorStore(3, lambda texts: [])
+    store.add(
+        [[1.0, 0.0, 0.0]],
+        [{"text": "Example"}]
+    )
+
+    index_path = tmp_path / "index.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    store.save(str(index_path), str(metadata_path))
+    metadata_path.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Index and metadata sizes do not match"):
+        VectorStore.load(
+            str(index_path),
+            str(metadata_path),
+            lambda texts: []
+        )
+
+@pytest.mark.parametrize("dimension", [0, -1, -100])
+def test_vector_store_rejects_non_positive_dimension(dimension):
+    with pytest.raises(ValueError, match="positive integer"):
+        VectorStore(dimension, dummy_embedder)
+
+
+@pytest.mark.parametrize("dimension", [True, False, 3.5, "768"])
+def test_vector_store_rejects_invalid_dimension_type(dimension):
+    with pytest.raises(ValueError, match="positive integer"):
+        VectorStore(dimension, dummy_embedder)
+
+def test_search_documents_validates_top_k_before_embedding():
+    embedder = Mock()
+    store = VectorStore(3, embedder)
+
+    with pytest.raises(ValueError, match="positive integer"):
+        store.search_documents("Python programming", 0)
+
+    embedder.assert_not_called()

@@ -1,7 +1,7 @@
 import faiss
 import json
 import numpy as np
-from src.vector_search import search_index
+from src.vector_search import search_index, validate_top_k
 from typing import Callable
 
 Embedder = Callable[[list[str]], list[list[float]]]
@@ -12,13 +12,39 @@ def create_index(d: int) -> faiss.Index:
 
 
 def add_embeddings(index: faiss.Index, embeddings: list[list[float]]) -> None:
-    float_array = np.asarray(embeddings, dtype = np.float32)
+    raw_array = np.asarray(embeddings)
+
+    if np.issubdtype(raw_array.dtype, np.bool_):
+        raise ValueError("Embeddings cannot contain boolean values")
+
+    float_array = raw_array.astype(np.float32)
+
+    if float_array.size == 0:
+        return
+
+    if float_array.ndim != 2:
+        raise ValueError("Embeddings must be a 2D array")
+
+    if float_array.shape[1] != index.d:
+        raise ValueError(
+            f"Embedding dimension ({float_array.shape[1]}) "
+            f"does not match index dimension ({index.d})"
+        )
+
+    if not np.all(np.isfinite(float_array)):
+        raise ValueError("Embeddings must contain only finite values")   
+
+    if np.any(np.linalg.norm(float_array, axis=1) == 0):
+        raise ValueError("Embeddings cannot contain zero vectors")
+
     faiss.normalize_L2(float_array)
     index.add(float_array)
 
 
 class VectorStore: 
     def __init__(self, dimension: int, embedder: Embedder):
+        if not isinstance(dimension, int) or isinstance(dimension, bool) or dimension <= 0:
+            raise ValueError("Dimension must be a positive integer")
         self.index = create_index(dimension)
         self.metadata = []
         self.embedder = embedder
@@ -36,7 +62,20 @@ class VectorStore:
         self.metadata.extend(metadata)
 
     def search_documents(self, query: str, top_k: int) -> list[dict]:
+
+        validate_top_k(top_k)
+        
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Query must be a non-empty string")
+        
         query_embedding = self.embedder([query])
+        
+        if not query_embedding:
+            raise ValueError("Embedder returned no embeddings")
+
+        if len(query_embedding) != 1:
+            raise ValueError("Embedder must return exactly one embedding for a query")
+        
         return self.search(query_embedding[0], top_k)
     
     def search(
@@ -48,8 +87,12 @@ class VectorStore:
         distances, indices = search_index(self.index, query_embedding, top_k)
         for i in range(len(indices[0])):
             vector_index = int(indices[0][i])
+
             if vector_index == -1:
                 continue
+
+            if vector_index >= len(self.metadata):
+                raise RuntimeError("Vector index and metadata are inconsistent")
             metadata = self.metadata[vector_index]
             score = float(distances[0][i])
             results.append({**metadata, "score": score})
@@ -63,10 +106,13 @@ class VectorStore:
             json.dump(self.metadata, file)
 
     @classmethod
-    def load(cls, index_path: str, metadata_path: str, embedder: Embedder):
+    def load(cls, index_path: str, metadata_path: str, embedder: Embedder) -> VectorStore:
         index = faiss.read_index(index_path)
         with open(metadata_path, "r", encoding = "utf-8") as file:
             metadata = json.load(file)
+
+        if len(metadata) != index.ntotal:
+            raise ValueError("Index and metadata sizes do not match")
 
         store = cls(index.d, embedder)
         store.index = index
