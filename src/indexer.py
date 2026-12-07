@@ -34,7 +34,7 @@ def process_documents(folder_path: str) -> list[dict]:
     documents = index_documents(folder_path)
     metadata_entries = []
     for file_path, document_text in documents:
-        chunks = chunk_document(document_text, 5, 2)
+        chunks = chunk_document(document_text, 30, 0)
         file_metadata = create_metadata(file_path, chunks)
         metadata_entries.extend(file_metadata)
     return metadata_entries

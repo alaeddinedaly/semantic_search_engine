@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 import faiss
+import json
 from unittest.mock import Mock
 
 from src.vector_store import create_index, add_embeddings, VectorStore
@@ -567,3 +568,205 @@ def test_search_documents_validates_top_k_before_embedding():
         store.search_documents("Python programming", 0)
 
     embedder.assert_not_called()
+
+
+def test_save_writes_metadata_correctly(tmp_path):
+    store = make_store()
+    metadata = [{"text": "Python", "source": "python.txt"}]
+    store.add([[1.0, 0.0, 0.0]], metadata)
+
+    index_path = tmp_path / "index.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    store.save(str(index_path), str(metadata_path))
+
+    with open(metadata_path, encoding="utf-8") as file:
+        assert json.load(file) == metadata
+
+def test_save_removes_temporary_metadata_file(tmp_path):
+    store = make_store()
+    store.add([[1.0, 0.0, 0.0]], [{"text": "Python"}])
+
+    metadata_path = tmp_path / "metadata.json"
+
+    store.save(str(tmp_path / "index.faiss"), str(metadata_path))
+
+    assert not (tmp_path / "metadata.json.tmp").exists()
+
+def test_save_preserves_existing_metadata_on_write_failure(tmp_path, monkeypatch):
+    store = make_store()
+    metadata_path = tmp_path / "metadata.json"
+    metadata_path.write_text('[{"text": "Old data"}]', encoding="utf-8")
+
+    def failing_dump(*args, **kwargs):
+        raise OSError("Simulated write failure")
+
+    monkeypatch.setattr("src.vector_store.json.dump", failing_dump)
+
+    with pytest.raises(OSError, match="Simulated write failure"):
+        store.save(str(tmp_path / "index.faiss"), str(metadata_path))
+
+    assert json.loads(metadata_path.read_text(encoding="utf-8")) == [
+        {"text": "Old data"}
+    ]
+    assert not (tmp_path / "metadata.json.tmp").exists()
+
+
+def test_save_and_load_preserves_search_results(tmp_path):
+    embedder = Mock(return_value=[[1.0, 0.0, 0.0]])
+
+    store = VectorStore(3, embedder)
+
+    metadata = [
+        {"text": "Python programming", "source": "python.txt"},
+        {"text": "Cooking coffee", "source": "coffee.txt"}
+    ]
+
+    store.add(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0]
+        ],
+        metadata
+    )
+
+    index_path = tmp_path / "vectors.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    store.save(str(index_path), str(metadata_path))
+
+    loaded_store = VectorStore.load(
+        str(index_path),
+        str(metadata_path),
+        embedder
+    )
+
+    results = loaded_store.search(
+        [1.0, 0.0, 0.0],
+        top_k=1
+    )
+
+    assert len(results) == 1
+    assert results[0]["text"] == "Python programming"
+    assert results[0]["source"] == "python.txt"
+    assert results[0]["score"] == pytest.approx(1.0)
+
+
+def test_load_raises_error_for_corrupted_metadata(tmp_path):
+    index = create_index(3)
+    add_embeddings(index, [[1.0, 0.0, 0.0]])
+
+    index_path = tmp_path / "vectors.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    faiss.write_index(index, str(index_path))
+    metadata_path.write_text("{invalid json", encoding="utf-8")
+
+    with pytest.raises(json.JSONDecodeError):
+        VectorStore.load(
+            str(index_path),
+            str(metadata_path),
+            Mock()
+        )
+
+@pytest.mark.parametrize("invalid_metadata", [
+    "null",
+    '"invalid"',
+    "[1, 2, 3]",
+    '[{"text": "valid"}, null]'
+])
+def test_load_rejects_invalid_metadata_structure(
+    tmp_path, invalid_metadata
+):
+    index = create_index(3)
+    add_embeddings(index, [[1.0, 0.0, 0.0]])
+
+    index_path = tmp_path / "vectors.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    faiss.write_index(index, str(index_path))
+    metadata_path.write_text(invalid_metadata, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="metadata"):
+        VectorStore.load(str(index_path), str(metadata_path), Mock())
+
+def test_load_rejects_metadata_count_mismatch(tmp_path):
+    index = create_index(3)
+    add_embeddings(index, [[1.0, 0.0, 0.0]])
+
+    index_path = tmp_path / "vectors.faiss"
+    metadata_path = tmp_path / "metadata.json"
+
+    faiss.write_index(index, str(index_path))
+
+    metadata_path.write_text(
+        '[{"text": "Python"}, {"text": "Java"}]',
+        encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="sizes do not match"):
+        VectorStore.load(str(index_path), str(metadata_path), Mock())
+
+
+def test_search_filters_results_below_min_score():
+    store = VectorStore(3, Mock())
+
+    store.metadata = [
+        {"text": "Relevant result", "source": "a.txt"},
+        {"text": "Weak result", "source": "b.txt"}
+    ]
+
+    store.index.add(np.array([
+        [1.0, 0.0, 0.0],
+        [0.8, 0.6, 0.0]
+    ], dtype=np.float32))
+
+    results = store.search(
+        [1.0, 0.0, 0.0],
+        top_k=2,
+        min_score=0.9
+    )
+
+    assert len(results) == 1
+    assert results[0]["text"] == "Relevant result"
+
+
+def test_search_keeps_result_equal_to_min_score():
+    store = VectorStore(3, Mock())
+
+    store.metadata = [
+        {"text": "Boundary result", "source": "a.txt"}
+    ]
+
+    store.index.add(np.array([
+        [1.0, 0.0, 0.0]
+    ], dtype=np.float32))
+
+    results = store.search(
+        [1.0, 0.0, 0.0],
+        top_k=1,
+        min_score=1.0
+    )
+
+    assert len(results) == 1
+    assert results[0]["score"] == pytest.approx(1.0)
+
+
+def test_search_documents_passes_min_score_to_search(monkeypatch):
+    embedder = Mock(return_value=[[1.0, 0.0, 0.0]])
+    store = VectorStore(3, embedder)
+
+    mock_search = Mock(return_value=[])
+    monkeypatch.setattr(store, "search", mock_search)
+
+    store.search_documents(
+        "laptop return policy",
+        top_k=5,
+        min_score=0.75
+    )
+
+    mock_search.assert_called_once_with(
+        [1.0, 0.0, 0.0],
+        5,
+        0.75
+    )

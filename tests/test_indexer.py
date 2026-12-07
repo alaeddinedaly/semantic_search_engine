@@ -92,6 +92,7 @@ from src.indexer import process_documents
 
 
 
+
 def test_process_multiple_documents(tmp_path):
     (tmp_path / "python.txt").write_text(
         "Python is a programming language",
@@ -104,8 +105,7 @@ def test_process_multiple_documents(tmp_path):
 
     results = process_documents(str(tmp_path))
 
-    assert len(results) == 4
-
+    assert len(results) == 2
     assert results == [
         {
             "text": "Artificial intelligence is fascinating",
@@ -113,18 +113,8 @@ def test_process_multiple_documents(tmp_path):
             "source": "ai.txt"
         },
         {
-            "text": "fascinating",
-            "chunk_id": 1,
-            "source": "ai.txt"
-        },
-        {
             "text": "Python is a programming language",
             "chunk_id": 0,
-            "source": "python.txt"
-        },
-        {
-            "text": "programming language",
-            "chunk_id": 1,
             "source": "python.txt"
         }
     ]
@@ -136,13 +126,17 @@ def test_process_empty_folder(tmp_path):
     assert results == []
 
 
+
 def test_process_preserves_chunk_ids_per_document(tmp_path):
+    first_text = " ".join(f"first{i}" for i in range(38))
+    second_text = " ".join(f"second{i}" for i in range(38))
+
     (tmp_path / "first.txt").write_text(
-        "one two three four five six",
+        first_text,
         encoding="utf-8"
     )
     (tmp_path / "second.txt").write_text(
-        "seven eight nine ten eleven twelve",
+        second_text,
         encoding="utf-8"
     )
 
@@ -162,9 +156,12 @@ def test_process_preserves_chunk_ids_per_document(tmp_path):
 
 
 
+
 def test_build_index_creates_vector_store(tmp_path, monkeypatch):
+    text = " ".join(f"word{i}" for i in range(38))
+
     (tmp_path / "python.txt").write_text(
-        "Python is a programming language",
+        text,
         encoding="utf-8"
     )
 
@@ -181,21 +178,17 @@ def test_build_index_creates_vector_store(tmp_path, monkeypatch):
     assert store.index.ntotal == 2
     assert len(store.metadata) == 2
 
-    assert store.metadata[0] == {
-        "text": "Python is a programming language",
-        "chunk_id": 0,
-        "source": "python.txt"
-    }
+    assert store.metadata[0]["chunk_id"] == 0
+    assert store.metadata[0]["source"] == "python.txt"
+    assert len(store.metadata[0]["text"].split()) == 30
 
-    assert store.metadata[1] == {
-        "text": "programming language",
-        "chunk_id": 1,
-        "source": "python.txt"
-    }
+    assert store.metadata[1]["chunk_id"] == 1
+    assert store.metadata[1]["source"] == "python.txt"
+    assert len(store.metadata[1]["text"].split()) == 8
 
     mock_embed.assert_called_once_with([
-        "Python is a programming language",
-        "programming language"
+        store.metadata[0]["text"],
+        store.metadata[1]["text"]
     ])
 
 

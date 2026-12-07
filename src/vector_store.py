@@ -3,6 +3,7 @@ import json
 import numpy as np
 from src.vector_search import search_index, validate_top_k
 from typing import Callable
+from pathlib import Path
 
 Embedder = Callable[[list[str]], list[list[float]]]
 
@@ -61,7 +62,7 @@ class VectorStore:
         add_embeddings(self.index, embeddings)
         self.metadata.extend(metadata)
 
-    def search_documents(self, query: str, top_k: int) -> list[dict]:
+    def search_documents(self, query: str, top_k: int, min_score: float = 0.0) -> list[dict]:
 
         validate_top_k(top_k)
         
@@ -76,12 +77,13 @@ class VectorStore:
         if len(query_embedding) != 1:
             raise ValueError("Embedder must return exactly one embedding for a query")
         
-        return self.search(query_embedding[0], top_k)
+        return self.search(query_embedding[0], top_k, min_score)
     
     def search(
             self,
             query_embedding: list[float],
-            top_k: int
+            top_k: int,
+            min_score: float = 0.0
     ) -> list[dict]:
         results = []
         distances, indices = search_index(self.index, query_embedding, top_k)
@@ -95,6 +97,10 @@ class VectorStore:
                 raise RuntimeError("Vector index and metadata are inconsistent")
             metadata = self.metadata[vector_index]
             score = float(distances[0][i])
+
+            if score < min_score:
+                continue
+
             results.append({**metadata, "score": score})
 
         return results
@@ -102,14 +108,35 @@ class VectorStore:
     def save(self, index_path: str, metadata_path: str) -> None:
         faiss.write_index(self.index, index_path)
 
-        with open(metadata_path, "w", encoding = "utf-8") as file:
-            json.dump(self.metadata, file)
+        metadata_path = Path(metadata_path)
+        temp_path = metadata_path.with_suffix(
+            metadata_path.suffix + ".tmp"
+        )
+
+        try:
+            with open(temp_path, "w", encoding="utf-8") as file:
+                json.dump(self.metadata, file)
+
+            temp_path.replace(metadata_path)
+
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
 
     @classmethod
     def load(cls, index_path: str, metadata_path: str, embedder: Embedder) -> VectorStore:
         index = faiss.read_index(index_path)
         with open(metadata_path, "r", encoding = "utf-8") as file:
             metadata = json.load(file)
+
+        if not isinstance(metadata, list):
+            raise ValueError("Invalid metadata: expected a list")
+
+        if not all(isinstance(item, dict) for item in metadata):
+            raise ValueError("Invalid metadata: every entry must be a dictionary")
+
+        if len(metadata) != index.ntotal:
+            raise ValueError("Index and metadata sizes do not match")
 
         if len(metadata) != index.ntotal:
             raise ValueError("Index and metadata sizes do not match")

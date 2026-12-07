@@ -59,3 +59,24 @@ def test_overlap_equal_to_chunk_size():
 def test_overlap_greater_than_chunk_size():
     with pytest.raises(ValueError):
         chunk_document("Python is fun", chunk_size=4, overlap=5)
+
+
+def test_merges_small_final_chunk():
+    words = [f"word{i}" for i in range(37)]
+    text = " ".join(words)
+
+    chunks = chunk_document(text, chunk_size=30, overlap=0)
+
+    assert len(chunks) == 1
+    assert chunks[0] == text
+
+
+def test_keeps_final_chunk_when_large_enough():
+    words = [f"word{i}" for i in range(38)]
+    text = " ".join(words)
+
+    chunks = chunk_document(text, chunk_size=30, overlap=0)
+
+    assert len(chunks) == 2
+    assert len(chunks[0].split()) == 30
+    assert len(chunks[1].split()) == 8
