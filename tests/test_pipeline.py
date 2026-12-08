@@ -83,3 +83,35 @@ def test_search_calls_search_documents():
     )
     assert results == expected_results
 
+
+def test_update_and_save(monkeypatch, tmp_path):
+    import src.pipeline as pipeline
+
+    calls = []
+
+    class FakeStore:
+        def save(self, index_path, metadata_path):
+            calls.append(("save", index_path, metadata_path))
+
+    existing_store = object()
+    updated_store = FakeStore()
+
+    monkeypatch.setattr(
+        pipeline, "load_store",
+        lambda index_path, metadata_path: existing_store
+    )
+
+    def fake_update(folder_path, store):
+        calls.append(("update", folder_path, store))
+        return updated_store
+
+    monkeypatch.setattr(pipeline, "update_index", fake_update)
+
+    pipeline.update_and_save(
+        "documents", "vectors.faiss", "metadata.json"
+    )
+
+    assert calls == [
+        ("update", "documents", existing_store),
+        ("save", "vectors.faiss", "metadata.json")
+    ]
